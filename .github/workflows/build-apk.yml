@@ -1,1 +1,65 @@
+name: Build APK
 
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Descargar el repositorio
+        uses: actions/checkout@v5
+
+      # Si se subió el proyecto como ZIP (lo más cómodo desde un celular), se descomprime acá.
+      - name: Ubicar el proyecto
+        id: project
+        shell: bash
+        run: |
+          find_project() { find . -name settings.gradle.kts -not -path './.git/*' -print -quit; }
+          settings="$(find_project)"
+          if [ -z "$settings" ]; then
+            zip="$(find . -maxdepth 2 -name 'BedrockEntityLab*.zip' | sort -V | tail -n 1)"
+            if [ -z "$zip" ]; then
+              echo "::error::No está settings.gradle.kts ni un archivo BedrockEntityLab*.zip en el repositorio."
+              exit 1
+            fi
+            echo "Descomprimiendo $zip"
+            unzip -q -o "$zip"
+            settings="$(find_project)"
+          fi
+          if [ -z "$settings" ]; then
+            echo "::error::El ZIP no contiene settings.gradle.kts."
+            exit 1
+          fi
+          dir="$(dirname "$settings")"
+          chmod +x "$dir/gradlew"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Preparar JDK 17 y caché de Gradle
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Compilar el APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Subir el APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: BedrockEntityLab-debug
+          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      # Va después de subir el APK para que una prueba fallida no impida descargarlo.
+      - name: Pruebas del núcleo
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: ./gradlew testDebugUnitTest
